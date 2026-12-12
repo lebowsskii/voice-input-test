@@ -6,18 +6,22 @@ const err = document.getElementById('err');
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
-// ?debug=1 — журнал событий на экране; ?reuse=1 — один объект распознавания на все запуски;
-// ?continuous=0 — режим «одна фраза» у движка; ?restart=мс — пауза перед перезапуском (по умолчанию 300).
+// Параметры адреса: ?debug=1 — журнал событий на экране; ?continuous=1 — режим continuous у движка
+// (по умолчанию «одна фраза» + перезапуск); ?reuse=0 — новый объект на каждый запуск (по умолчанию
+// один на всё посещение); ?restart=мс — пауза перед перезапуском (по умолчанию 250).
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
-const REUSE = params.has('reuse');
-const CONTINUOUS = params.get('continuous') !== '0';
-const RESTART_MS = params.has('restart') ? Number(params.get('restart')) || 0 : 300;
+const CONTINUOUS = params.get('continuous') === '1';
+const REUSE = params.get('reuse') !== '0';
+const RESTART_MS = params.has('restart') ? Number(params.get('restart')) || 0 : 250;
 
 // Safari сам обрывает сессию после секунды тишины. Пока пользователь не нажал «Стоп»,
 // страница перезапускает распознавание и склеивает текст из всех сессий.
-const IDLE_LIMIT_MS = 60000; // столько тишины подряд — и слушать перестаём
+const IDLE_LIMIT_MS = 10 * 60 * 1000; // столько тишины подряд — и слушать перестаём
 const ABORT_STREAK_LIMIT = 2; // подряд столько aborted без единого слова — микрофон не включился
+const END_WAIT_MS = 2000; // сколько ждём end после stop() или ошибки, потом считаем сессию законченной
+const START_RETRY_MS = 300; // пауза между повторами start() при InvalidStateError
+const START_RETRY_MAX = 10;
 // Ошибки, после которых перезапуск бессмыслен. no-speech и aborted — не ошибки, а «пока тихо».
 const SOFT_ERRORS = new Set(['no-speech', 'aborted']);
 
@@ -35,7 +39,10 @@ function log(msg) {
 let rec = null;
 let shared = null;
 let listening = false; // пользователь нажал «Говорить» и ещё не нажал «Стоп»
+let sessionActive = false; // start() вызван, end ещё не пришёл
+let staleUntilEnd = false; // нажали «Говорить», пока старая сессия не закончилась: её события игнорируем
 let restartTimer = null;
+let endTimer = null;
 let attempt = 0;
 let lastEndAt = 0;
 let lastActivityAt = 0;
@@ -68,16 +75,28 @@ function flushSession() {
   sessionInterim = '';
 }
 
+// Не ждём end вечно: Safari иногда его не присылает.
+function expectEnd() {
+  clearTimeout(endTimer);
+  endTimer = setTimeout(() => {
+    if (!sessionActive) return;
+    log(`#${attempt} end не пришёл за ${END_WAIT_MS} мс, считаем сессию законченной`);
+    handleEnd(rec);
+  }, END_WAIT_MS);
+}
+
 function stopListening(message) {
   listening = false;
   clearTimeout(restartTimer);
   restartTimer = null;
-  if (rec) {
+  if (rec && sessionActive) {
     try {
       rec.stop();
-    } catch {
-      /* сессия уже закончилась */
+      log(`#${attempt} stop()`);
+    } catch (e) {
+      log(`#${attempt} stop() бросил ${e.name}`);
     }
+    expectEnd();
   }
   flushSession();
   render();
@@ -85,12 +104,35 @@ function stopListening(message) {
   if (message) err.textContent = message;
 }
 
+function handleEnd(r) {
+  if (rec !== r) return;
+  clearTimeout(endTimer);
+  sessionActive = false;
+  lastEndAt = performance.now();
+  log(`#${attempt} end (listening=${listening}, stale=${staleUntilEnd})`);
+  if (staleUntilEnd) {
+    // Закончилась сессия предыдущего нажатия: её хвосты в новый текст не берём.
+    staleUntilEnd = false;
+    sessionFinal = '';
+    sessionInterim = '';
+  } else {
+    flushSession();
+  }
+  render();
+  if (!listening) return;
+  if (performance.now() - lastActivityAt > IDLE_LIMIT_MS) {
+    stopListening('Долго не было речи, запись остановлена.');
+    return;
+  }
+  restartTimer = setTimeout(startSession, RESTART_MS);
+}
+
 function bind(r) {
   for (const ev of ['start', 'audiostart', 'soundstart', 'speechstart', 'speechend', 'soundend', 'audioend', 'nomatch']) {
     r.addEventListener(ev, () => log(`#${attempt} ${ev}`));
   }
   r.onresult = (e) => {
-    if (rec !== r) return;
+    if (rec !== r || staleUntilEnd) return;
     const final = [];
     const interim = [];
     for (let k = 0; k < e.results.length; k++) {
@@ -106,29 +148,20 @@ function bind(r) {
   };
   r.onerror = (e) => {
     if (rec !== r) return;
-    log(`#${attempt} ERROR ${e.error} ${e.message || ''}`);
+    log(`#${attempt} ERROR ${e.error} ${e.message || ''}${staleUntilEnd ? ' (старая сессия, игнорируем)' : ''}`);
+    if (staleUntilEnd) return;
     if (e.error === 'aborted') abortStreak += 1;
     if (SOFT_ERRORS.has(e.error)) {
       if (listening && abortStreak >= ABORT_STREAK_LIMIT) {
         stopListening('Микрофон не включился. Нажми «Говорить» ещё раз.');
+        return;
       }
-      return; // дальше придёт end, и сессия перезапустится
+      expectEnd(); // дальше придёт end, и сессия перезапустится
+      return;
     }
     stopListening(`Ошибка: ${e.error}${e.message ? ' — ' + e.message : ''}`);
   };
-  r.onend = () => {
-    if (rec !== r) return;
-    lastEndAt = performance.now();
-    log(`#${attempt} end (listening=${listening})`);
-    flushSession();
-    render();
-    if (!listening) return;
-    if (performance.now() - lastActivityAt > IDLE_LIMIT_MS) {
-      stopListening('Долго не было речи, запись остановлена.');
-      return;
-    }
-    restartTimer = setTimeout(startSession, RESTART_MS);
-  };
+  r.onend = () => handleEnd(r);
 }
 
 function getRecognition() {
@@ -150,9 +183,10 @@ function getRecognition() {
   return r;
 }
 
-function startSession() {
+function startSession(retry = 0) {
   restartTimer = null;
-  if (!listening) return;
+  // Старая сессия ещё не закончилась: новый start() её убьёт. Ждём end, он сам перезапустит.
+  if (!listening || sessionActive) return;
   attempt += 1;
   rec = getRecognition();
   sessionFinal = '';
@@ -160,15 +194,20 @@ function startSession() {
   const since = lastEndAt ? Math.round(performance.now() - lastEndAt) : null;
   try {
     rec.start();
+    sessionActive = true;
     log(`#${attempt} start() ok, ${REUSE ? 'тот же объект' : 'новый объект'}, с прошлого end: ${since ?? '—'} мс`);
   } catch (e) {
-    log(`#${attempt} start() бросил ${e.name}: ${e.message}`);
+    log(`#${attempt} start() бросил ${e.name}: ${e.message} (повтор ${retry})`);
+    if (e.name === 'InvalidStateError' && retry < START_RETRY_MAX) {
+      restartTimer = setTimeout(() => startSession(retry + 1), START_RETRY_MS);
+      return;
+    }
     stopListening(`Ошибка: ${e.name} — ${e.message}`);
   }
 }
 
 btn.addEventListener('click', () => {
-  log(`click listening=${listening}`);
+  log(`click listening=${listening} sessionActive=${sessionActive}`);
   if (listening) {
     log('стоп по кнопке');
     stopListening();
@@ -181,18 +220,21 @@ btn.addEventListener('click', () => {
   }
   listening = true;
   committed = '';
+  sessionFinal = '';
+  sessionInterim = '';
   abortStreak = 0;
   lastActivityAt = performance.now();
   err.textContent = '';
+  if (sessionActive) staleUntilEnd = true; // предыдущая сессия ещё заканчивается
   setButton();
   render();
-  startSession();
+  startSession(); // если старая сессия ещё идёт, вернётся сразу, а перезапустит handleEnd
 });
 
 if (DEBUG) {
   document.getElementById('debugBox').hidden = false;
   log(`UA: ${navigator.userAgent}`);
-  log(`режим: ${REUSE ? 'reuse' : 'new-each-time'}, continuous: ${CONTINUOUS}, перезапуск через ${RESTART_MS} мс, API: ${window.SpeechRecognition ? 'SpeechRecognition' : window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : 'нет'}, standalone: ${matchMedia('(display-mode: standalone)').matches || navigator.standalone === true}`);
+  log(`режим: ${REUSE ? 'один объект' : 'новый объект каждый раз'}, continuous: ${CONTINUOUS}, перезапуск через ${RESTART_MS} мс, API: ${window.SpeechRecognition ? 'SpeechRecognition' : window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : 'нет'}, standalone: ${matchMedia('(display-mode: standalone)').matches || navigator.standalone === true}`);
   document.getElementById('dbgCopy').addEventListener('click', async () => {
     const msg = document.getElementById('dbgMsg');
     try {
