@@ -7,11 +7,11 @@ const err = document.getElementById('err');
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 // ?debug=1 — журнал событий на экране; ?reuse=1 — один объект распознавания на все нажатия;
-// ?probe=0 — не проверять микрофон перед запуском (для сравнения).
+// ?continuous=0 — вернуть режим «одна фраза» (по умолчанию continuous: слушает до нажатия «Стоп»).
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
 const REUSE = params.has('reuse');
-const PROBE = params.get('probe') !== '0';
+const CONTINUOUS = params.get('continuous') !== '0';
 
 const T0 = performance.now();
 const logLines = [];
@@ -27,7 +27,6 @@ function log(msg) {
 let rec = null;
 let shared = null;
 let running = false;
-let busy = false;
 let attempt = 0;
 let lastEndAt = 0;
 
@@ -45,36 +44,6 @@ function show(final, interim) {
   i.className = 'interim';
   i.textContent = interim ? ` ${interim}` : '';
   text.append(f, i);
-}
-
-// Проверка готовности микрофона: пробуем его захватить. Удалось — система его отдала,
-// сразу отпускаем и можно запускать распознавание. Занят — повторяем до ~5 с.
-async function waitForMic() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    log('probe: getUserMedia нет, проверка пропущена');
-    return true;
-  }
-  const deadline = performance.now() + 5000;
-  for (let n = 1; ; n++) {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const track = stream.getAudioTracks()[0];
-      log(`probe #${n}: микрофон захвачен (readyState=${track && track.readyState}, muted=${track && track.muted})`);
-      stream.getTracks().forEach((t) => t.stop());
-      return true;
-    } catch (e) {
-      log(`probe #${n}: ${e.name} ${e.message}`);
-      if (e.name === 'NotAllowedError' || e.name === 'SecurityError') {
-        err.textContent = 'Нет доступа к микрофону. Разреши его в настройках браузера.';
-        return false;
-      }
-      if (performance.now() > deadline) {
-        err.textContent = `Микрофон не готов: ${e.name}`;
-        return false;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 400));
-    }
-  }
 }
 
 function bind(r) {
@@ -117,42 +86,27 @@ function getRecognition() {
   }
   r.lang = 'ru-RU';
   r.interimResults = true;
-  r.continuous = false;
+  r.continuous = CONTINUOUS;
   r.maxAlternatives = 1;
   return r;
 }
 
-btn.addEventListener('click', async () => {
-  log(`click running=${running} busy=${busy}`);
+btn.addEventListener('click', () => {
+  log(`click running=${running}`);
   if (running) {
     log(`#${attempt} stop()`);
     rec.stop();
     return;
   }
-  if (busy) return;
   if (!SR) {
     err.textContent = 'Распознавание речи не поддерживается в этом браузере';
     log('API нет');
     return;
   }
   attempt += 1;
-  err.textContent = '';
-
-  if (PROBE) {
-    busy = true;
-    btn.disabled = true;
-    btn.textContent = 'Проверяю микрофон…';
-    const t = performance.now();
-    const ok = await waitForMic();
-    log(`#${attempt} проверка микрофона: ${ok ? 'ok' : 'не прошла'}, ${Math.round(performance.now() - t)} мс`);
-    busy = false;
-    btn.disabled = false;
-    btn.textContent = 'Говорить';
-    if (!ok) return;
-  }
-
   rec = getRecognition();
   show('', '');
+  err.textContent = '';
   const since = lastEndAt ? Math.round(performance.now() - lastEndAt) : null;
   try {
     rec.start();
@@ -167,7 +121,7 @@ btn.addEventListener('click', async () => {
 if (DEBUG) {
   document.getElementById('debugBox').hidden = false;
   log(`UA: ${navigator.userAgent}`);
-  log(`режим: ${REUSE ? 'reuse' : 'new-each-time'}, проверка микрофона: ${PROBE ? 'вкл' : 'выкл'}, API: ${window.SpeechRecognition ? 'SpeechRecognition' : window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : 'нет'}, standalone: ${matchMedia('(display-mode: standalone)').matches || navigator.standalone === true}`);
+  log(`режим: ${REUSE ? 'reuse' : 'new-each-time'}, continuous: ${CONTINUOUS}, API: ${window.SpeechRecognition ? 'SpeechRecognition' : window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : 'нет'}, standalone: ${matchMedia('(display-mode: standalone)').matches || navigator.standalone === true}`);
   document.getElementById('dbgCopy').addEventListener('click', async () => {
     const msg = document.getElementById('dbgMsg');
     try {
