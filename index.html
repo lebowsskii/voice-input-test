@@ -33,11 +33,19 @@
     background: var(--accent); color: var(--on-accent);
   }
   button.on { background: var(--stop); color: #fff; }
+  #dbg { margin: 0 0 8px; max-height: 28vh; overflow: auto; font-size: 11px; line-height: 1.35; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
+  #dbgMsg { font-size: 13px; color: var(--muted); }
+  button.secondary { min-height: 44px; font-size: 15px; font-weight: 500; padding: 0 14px; background: transparent; color: var(--fg); border: 1px solid var(--muted); }
 </style>
 </head>
 <body>
   <div id="text" aria-live="polite"></div>
   <div id="err" role="alert"></div>
+  <div id="debugBox" hidden>
+    <pre id="dbg"></pre>
+    <button id="dbgCopy" type="button" class="secondary">Скопировать журнал</button>
+    <span id="dbgMsg"></span>
+  </div>
   <button id="rec" type="button">Говорить</button>
   <p id="note">Тест распознавания речи. Ничего не сохраняется. Звук обрабатывает сам браузер (Chrome — Google, Safari — Apple).</p>
 <script src="app.js"></script>
