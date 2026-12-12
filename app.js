@@ -11,6 +11,12 @@ const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
 const REUSE = params.has('reuse');
 
+// На iPhone Safari держит микрофон ещё ~3-4 с после конца распознавания; новый start() в это
+// время не захватывает микрофон (aborted / No speech detected). Поэтому после записи — пауза.
+// ?cooldown=0 выключает паузу, ?cooldown=N задаёт её в миллисекундах.
+const IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const COOLDOWN_MS = params.has('cooldown') ? Number(params.get('cooldown')) || 0 : IS_IOS ? 4000 : 0;
+
 const T0 = performance.now();
 const logLines = [];
 function log(msg) {
@@ -32,6 +38,36 @@ function setRunning(value) {
   running = value;
   btn.textContent = value ? 'Стоп' : 'Говорить';
   btn.classList.toggle('on', value);
+}
+
+let cooldownTimer = null;
+function startCooldown() {
+  if (!COOLDOWN_MS) return;
+  const until = performance.now() + COOLDOWN_MS;
+  btn.disabled = true;
+  log(`пауза ${COOLDOWN_MS} мс`);
+  clearInterval(cooldownTimer);
+  const tick = () => {
+    const left = until - performance.now();
+    if (left <= 0) {
+      clearInterval(cooldownTimer);
+      cooldownTimer = null;
+      btn.disabled = false;
+      btn.textContent = 'Говорить';
+      log('пауза закончилась');
+      return;
+    }
+    btn.textContent = `Подождите… ${Math.ceil(left / 1000)}`;
+  };
+  tick();
+  cooldownTimer = setInterval(tick, 200);
+}
+
+// Сессия закончилась (end или error): один раз сбрасываем кнопку и включаем паузу.
+function endSession(r) {
+  if (rec !== r || !running) return;
+  setRunning(false);
+  startCooldown();
 }
 
 function show(final, interim) {
@@ -61,12 +97,12 @@ function bind(r) {
   r.onerror = (e) => {
     log(`#${attempt} ERROR ${e.error} ${e.message || ''}`);
     err.textContent = `Ошибка: ${e.error}${e.message ? ' — ' + e.message : ''}`;
-    if (rec === r) setRunning(false);
+    endSession(r);
   };
   r.onend = () => {
     lastEndAt = performance.now();
     log(`#${attempt} end (running was ${running})`);
-    if (rec === r) setRunning(false);
+    endSession(r);
   };
 }
 
@@ -119,6 +155,7 @@ btn.addEventListener('click', () => {
 if (DEBUG) {
   document.getElementById('debugBox').hidden = false;
   log(`UA: ${navigator.userAgent}`);
+  log(`пауза после записи: ${COOLDOWN_MS} мс (iOS: ${IS_IOS})`);
   log(`режим: ${REUSE ? 'reuse' : 'new-each-time'}, API: ${window.SpeechRecognition ? 'SpeechRecognition' : window.webkitSpeechRecognition ? 'webkitSpeechRecognition' : 'нет'}, standalone: ${matchMedia('(display-mode: standalone)').matches || navigator.standalone === true}`);
   document.getElementById('dbgCopy').addEventListener('click', async () => {
     const msg = document.getElementById('dbgMsg');
