@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Voice">
+<meta name="theme-color" content="#1b1b1b">
+<meta name="color-scheme" content="light dark">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Voice</title>
+<style>
+  :root { --bg: #fff; --fg: #111; --muted: #8a8a8a; --accent: #1f7a3d; --on-accent: #fff; --stop: #b3261e; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111; --fg: #f1f1f1; --muted: #8a8a8a; --accent: #62d08a; --on-accent: #0b2615; --stop: #ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 24px/1.35 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; gap: 16px;
+    padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  }
+  #text { flex: 1; overflow-y: auto; word-break: break-word; }
+  #text .interim { color: var(--muted); }
+  #err { min-height: 1.4em; font-size: 15px; color: var(--stop); }
+  #note { margin: 0; font-size: 13px; line-height: 1.3; color: var(--muted); }
+  button {
+    font: inherit; font-weight: 600; min-height: 72px; border: 0; border-radius: 16px;
+    background: var(--accent); color: var(--on-accent);
+  }
+  button.on { background: var(--stop); color: #fff; }
+</style>
+</head>
+<body>
+  <div id="text" aria-live="polite"></div>
+  <div id="err" role="alert"></div>
+  <button id="rec" type="button">Говорить</button>
+  <p id="note">Тест распознавания речи. Ничего не сохраняется. Звук обрабатывает сам браузер (Chrome — Google, Safari — Apple).</p>
+<script src="app.js"></script>
+</body>
+</html>
